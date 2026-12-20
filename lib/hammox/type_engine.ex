@@ -6,25 +6,8 @@ defmodule Hammox.TypeEngine do
 
   @type_kinds [:type, :typep, :opaque]
 
-  def match_type(value, {:type, _, :union, union_types} = union) when is_list(union_types) do
-    results =
-      Enum.reduce_while(union_types, [], fn type, reason_stacks ->
-        case match_type(value, type) do
-          :ok -> {:halt, :ok}
-          {:error, reasons} -> {:cont, [reasons | reason_stacks]}
-        end
-      end)
-
-    case results do
-      :ok ->
-        :ok
-
-      reason_stacks ->
-        reason = {:type_mismatch, value, union}
-        biggest_stack = Enum.max_by(reason_stacks, &length/1)
-        reasons = if length(biggest_stack) == 1, do: [reason], else: [reason | biggest_stack]
-        {:error, reasons}
-    end
+  def match_type(value, {:type, _, :union, _} = type) do
+    match_same_value(value, type, [])
   end
 
   def match_type(_value, {:type, _, :any, []}) do
@@ -410,9 +393,9 @@ defmodule Hammox.TypeEngine do
 
   def match_type(
         value,
-        {:remote_type, _, [{:atom, _, :elixir}, {:atom, _, :as_boolean}, [inner_type]]}
+        {:remote_type, _, [{:atom, _, :elixir}, {:atom, _, :as_boolean}, [_]]} = type
       ) do
-    match_type(value, inner_type)
+    match_same_value(value, type, [])
   end
 
   def match_type(value, {:type, _, :binary, []}) do
@@ -545,20 +528,76 @@ defmodule Hammox.TypeEngine do
     )
   end
 
-  def match_type(
-        value,
-        {:remote_type, _, _} = type
-      ) do
-    with :ok <- maybe_match_protocol(value, type),
-         {:ok, remote_type} <- resolve_remote_type(type) do
-      match_type(value, remote_type)
-    else
-      {:error, reason} -> {:error, [reason]}
+  def match_type(value, {:remote_type, _, _} = type) do
+    match_remote_type(value, type, [])
+  end
+
+  def match_type(value, {:ann_type, _, _} = type) do
+    match_same_value(value, type, [])
+  end
+
+  # Unions, annotations, `as_boolean/1` and type references match the value they
+  # were given rather than a part of it, so a type that reaches itself through
+  # them alone would recurse forever. `visited` holds the type references already
+  # being matched against this value. Every other type descends into a smaller
+  # value, where no reference has been visited yet.
+  defp match_same_value(value, {:type, _, :union, union_types} = union, visited) do
+    results =
+      Enum.reduce_while(union_types, [], fn type, reason_stacks ->
+        case match_same_value(value, type, visited) do
+          :ok -> {:halt, :ok}
+          {:error, reasons} -> {:cont, [reasons | reason_stacks]}
+        end
+      end)
+
+    case results do
+      :ok ->
+        :ok
+
+      reason_stacks ->
+        reason = {:type_mismatch, value, union}
+        biggest_stack = Enum.max_by(reason_stacks, &length/1)
+        reasons = if length(biggest_stack) == 1, do: [reason], else: [reason | biggest_stack]
+        {:error, reasons}
     end
   end
 
-  def match_type(value, {:ann_type, _, [_, type]}) do
+  defp match_same_value(value, {:ann_type, _, [_, type]}, visited) do
+    match_same_value(value, type, visited)
+  end
+
+  defp match_same_value(
+         value,
+         {:remote_type, _, [{:atom, _, :elixir}, {:atom, _, :as_boolean}, [type]]},
+         visited
+       ) do
+    match_same_value(value, type, visited)
+  end
+
+  # Elixir's built-in types have their own match_type/2 clauses.
+  defp match_same_value(value, {:remote_type, _, [{:atom, _, :elixir} | _]} = type, _visited) do
     match_type(value, type)
+  end
+
+  defp match_same_value(value, {:remote_type, _, _} = type, visited) do
+    match_remote_type(value, type, visited)
+  end
+
+  defp match_same_value(value, type, _visited) do
+    match_type(value, type)
+  end
+
+  defp match_remote_type(value, type, visited) do
+    if type in visited do
+      type_mismatch(value, type)
+    else
+      with :ok <- maybe_match_protocol(value, type),
+           {:ok, resolved_type} <- resolve_remote_type(type) do
+        match_same_value(value, resolved_type, [type | visited])
+      else
+        {:error, reason} -> {:error, [reason]}
+      end
+    end
   end
 
   defp maybe_match_protocol(
