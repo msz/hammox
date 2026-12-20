@@ -6,25 +6,8 @@ defmodule Hammox.TypeEngine do
 
   @type_kinds [:type, :typep, :opaque]
 
-  def match_type(value, {:type, _, :union, union_types} = union) when is_list(union_types) do
-    results =
-      Enum.reduce_while(union_types, [], fn type, reason_stacks ->
-        case match_type(value, type) do
-          :ok -> {:halt, :ok}
-          {:error, reasons} -> {:cont, [reasons | reason_stacks]}
-        end
-      end)
-
-    case results do
-      :ok ->
-        :ok
-
-      reason_stacks ->
-        reason = {:type_mismatch, value, union}
-        biggest_stack = Enum.max_by(reason_stacks, &length/1)
-        reasons = if length(biggest_stack) == 1, do: [reason], else: [reason | biggest_stack]
-        {:error, reasons}
-    end
+  def match_type(value, {:type, _, :union, _} = type) do
+    match_same_value(value, type)
   end
 
   def match_type(_value, {:type, _, :any, []}) do
@@ -410,9 +393,9 @@ defmodule Hammox.TypeEngine do
 
   def match_type(
         value,
-        {:remote_type, _, [{:atom, _, :elixir}, {:atom, _, :as_boolean}, [inner_type]]}
+        {:remote_type, _, [{:atom, _, :elixir}, {:atom, _, :as_boolean}, [_]]} = type
       ) do
-    match_type(value, inner_type)
+    match_same_value(value, type)
   end
 
   def match_type(value, {:type, _, :binary, []}) do
@@ -545,21 +528,209 @@ defmodule Hammox.TypeEngine do
     )
   end
 
-  def match_type(
-        value,
-        {:remote_type, _, _} = type
-      ) do
-    with :ok <- maybe_match_protocol(value, type),
-         {:ok, remote_type} <- resolve_remote_type(type) do
-      match_type(value, remote_type)
-    else
-      {:error, reason} -> {:error, [reason]}
+  def match_type(value, {:remote_type, _, _} = type) do
+    value |> match_remote_type(type, [], %{}) |> elem(0)
+  end
+
+  def match_type(value, {:ann_type, _, _} = type) do
+    match_same_value(value, type)
+  end
+
+  def match_type(value, {:accepted, parts} = type) do
+    if value in parts, do: :ok, else: type_mismatch(value, type)
+  end
+
+  # Unions, annotations, `as_boolean/1` and type references match the value they
+  # were given rather than a part of it, so a type that reaches itself through
+  # them alone would recurse forever. `path` holds the type references leading
+  # here, and `results` the outcome for every reference tried on this value: one
+  # that failed, or is still being matched, can't succeed by another route. Every
+  # other type descends into a smaller value, where nothing has been tried yet.
+  defp match_same_value(value, type) do
+    {result, _results} = match_same_value(value, type, [], %{})
+    result
+  end
+
+  defp match_same_value(value, {:type, _, :union, union_types} = union, path, results) do
+    {result, results} =
+      Enum.reduce_while(union_types, {[], results}, fn type, {reason_stacks, results} ->
+        case match_same_value(value, type, path, results) do
+          {:ok, results} -> {:halt, {:ok, results}}
+          {{:error, reasons}, results} -> {:cont, {[reasons | reason_stacks], results}}
+        end
+      end)
+
+    case result do
+      :ok ->
+        {:ok, results}
+
+      reason_stacks ->
+        reason = {:type_mismatch, value, union}
+        biggest_stack = Enum.max_by(reason_stacks, &length/1)
+        reasons = if length(biggest_stack) == 1, do: [reason], else: [reason | biggest_stack]
+        {{:error, reasons}, results}
     end
   end
 
-  def match_type(value, {:ann_type, _, [_, type]}) do
-    match_type(value, type)
+  defp match_same_value(value, {:ann_type, _, [_, type]}, path, results) do
+    match_same_value(value, type, path, results)
   end
+
+  defp match_same_value(
+         value,
+         {:remote_type, _, [{:atom, _, :elixir}, {:atom, _, :as_boolean}, [type]]},
+         path,
+         results
+       ) do
+    match_same_value(value, type, path, results)
+  end
+
+  # Elixir's built-in types have their own match_type/2 clauses.
+  defp match_same_value(
+         value,
+         {:remote_type, _, [{:atom, _, :elixir} | _]} = type,
+         _path,
+         results
+       ) do
+    {match_type(value, type), results}
+  end
+
+  defp match_same_value(value, {:remote_type, _, _} = type, path, results) do
+    match_remote_type(value, type, path, results)
+  end
+
+  defp match_same_value(value, type, _path, results) do
+    {match_type(value, type), results}
+  end
+
+  defp match_remote_type(value, type, path, results) do
+    case results do
+      %{^type => result} ->
+        {result, results}
+
+      _ ->
+        results = Map.put(results, type, type_mismatch(value, type))
+        {result, results} = match_untried_type(value, type, path, results)
+        {result, Map.put(results, type, result)}
+    end
+  end
+
+  defp match_untried_type(value, type, path, results) do
+    if growing?(type, path) do
+      {match_growing_type(value, type), results}
+    else
+      with :ok <- maybe_match_protocol(value, type),
+           {:ok, resolved_type} <- resolve_remote_type(type) do
+        match_same_value(value, resolved_type, [type | path], results)
+      else
+        {:error, reason} -> {{:error, [reason]}, results}
+      end
+    end
+  end
+
+  # Only finitely many arguments fit in a given size, so a path that never
+  # repeats a reference must at some point reach a type with larger arguments
+  # than before, as in `g(a) :: a | g([a])`.
+  defp growing?(
+         {:remote_type, _, [{:atom, _, module_name}, {:atom, _, type_name}, args]},
+         path
+       ) do
+    Enum.any?(path, fn
+      {:remote_type, _, [{:atom, _, ^module_name}, {:atom, _, ^type_name}, path_args]} ->
+        length(path_args) == length(args) and
+          :erlang.external_size(path_args) < :erlang.external_size(args)
+
+      _ ->
+        false
+    end)
+  end
+
+  # A growing type stands for endlessly many types, but matching can only tell
+  # them apart by which parts of the value they accept, and a value has finitely
+  # many parts. So arguments are replaced with the parts they accept, which
+  # leaves finitely many references to work out.
+  defp match_growing_type(value, type) do
+    if value in accepted_parts(type, parts(value), %{}) do
+      :ok
+    else
+      type_mismatch(value, type)
+    end
+  end
+
+  # `accepted` maps each reference to the parts it's known to accept. It starts
+  # empty and only gains parts, until a round adds nothing.
+  defp accepted_parts(type, parts, accepted) do
+    {{:accepted, type_parts}, with_references} = replace_references(type, parts, accepted)
+
+    case Enum.reduce(Map.keys(with_references), with_references, &accept_parts(&1, parts, &2)) do
+      ^accepted -> type_parts
+      more_accepted -> accepted_parts(type, parts, more_accepted)
+    end
+  end
+
+  # Resolves without the cache, because these references are specific to a value
+  # and cached types are never freed.
+  defp accept_parts(reference, parts, accepted) do
+    case do_resolve_remote_type(reference) do
+      {:ok, resolved_type} ->
+        {type, accepted} = replace_references(resolved_type, parts, accepted)
+
+        new_parts =
+          Enum.filter(parts, fn part ->
+            maybe_match_protocol(part, reference) == :ok and match_type(part, type) == :ok
+          end)
+
+        Map.update!(accepted, reference, &MapSet.union(&1, MapSet.new(new_parts)))
+
+      {:error, _} ->
+        accepted
+    end
+  end
+
+  defp replace_references(
+         {:remote_type, _, [{:atom, _, module_name} = module, name, args]},
+         parts,
+         accepted
+       )
+       when module_name != :elixir do
+    {args, accepted} =
+      Enum.map_reduce(args, accepted, fn arg, accepted ->
+        {type, accepted} = replace_references(arg, parts, accepted)
+        arg_parts = Enum.filter(parts, &(match_type(&1, type) == :ok))
+        {{:accepted, MapSet.new(arg_parts)}, accepted}
+      end)
+
+    reference = {:remote_type, 0, [module, name, args]}
+    accepted = Map.put_new(accepted, reference, MapSet.new())
+    {{:accepted, accepted[reference]}, accepted}
+  end
+
+  defp replace_references(type, parts, accepted) when is_tuple(type) do
+    {elems, accepted} = type |> Tuple.to_list() |> replace_references(parts, accepted)
+    {List.to_tuple(elems), accepted}
+  end
+
+  defp replace_references(types, parts, accepted) when is_list(types) do
+    Enum.map_reduce(types, accepted, &replace_references(&1, parts, &2))
+  end
+
+  defp replace_references(other, _parts, accepted) do
+    {other, accepted}
+  end
+
+  defp parts(value) do
+    [value | value |> direct_parts() |> Enum.flat_map(&parts/1)]
+  end
+
+  defp direct_parts([elem | rest]) when is_list(rest), do: [elem | direct_parts(rest)]
+  defp direct_parts([elem | terminator]), do: [elem, terminator]
+  defp direct_parts(tuple) when is_tuple(tuple), do: Tuple.to_list(tuple)
+
+  defp direct_parts(map) when is_map(map) do
+    map |> Map.to_list() |> Enum.flat_map(&Tuple.to_list/1)
+  end
+
+  defp direct_parts(_), do: []
 
   defp maybe_match_protocol(
          value,

@@ -131,6 +131,45 @@ defmodule Hammox.Test.Behaviour do
         }
   @callback foo_multiline_param_type() :: multiline_param_type(:arg)
 
+  @type tree :: :leaf | {:node, tree, tree}
+  @callback foo_recursive_tree() :: tree
+
+  @type self_referential :: self_referential | integer()
+  @callback foo_self_referential() :: self_referential
+
+  @type mutual_a :: mutual_b | integer()
+  @type mutual_b :: mutual_a | atom()
+  @callback foo_mutually_recursive() :: mutual_a
+
+  @type boolean_loop :: as_boolean(boolean_loop) | integer()
+  @callback foo_boolean_loop() :: boolean_loop
+
+  @type nullable(inner) :: inner | nil
+  @type nullable_integer :: nullable(integer())
+  @type nested_nullable :: nullable(nullable_integer)
+  @callback foo_nested_nullable() :: nested_nullable
+
+  @type nullable_charlist :: charlist() | nil
+  @callback foo_nullable_charlist() :: nullable_charlist
+
+  @type growing(inner) :: inner | growing([inner])
+  @callback foo_growing() :: growing(integer())
+
+  @type growing_branches(inner) ::
+          inner | growing_branches([inner]) | growing_branches({inner, inner})
+  @callback foo_growing_branches() :: growing_branches(integer())
+
+  @type growing_mutual_a(inner) :: inner | growing_mutual_b([inner])
+  @type growing_mutual_b(inner) :: growing_mutual_a({inner})
+  @callback foo_growing_mutual() :: growing_mutual_a(integer())
+
+  @type growing_nullable(inner) :: inner | growing_nullable(nullable(inner))
+  @callback foo_growing_nullable() :: growing_nullable(integer())
+
+  @type growing_self_argument(inner) ::
+          inner | growing_self_argument([growing_self_argument(inner)])
+  @callback foo_growing_self_argument() :: growing_self_argument(integer())
+
   @typep private_type :: :private_value
   @type type_including_private_type :: private_type()
   @callback foo_private_type() :: type_including_private_type()
