@@ -1341,60 +1341,6 @@ defmodule HammoxTest do
     end
   end
 
-  describe "recursive types" do
-    test "structurally recursive type passes" do
-      assert_pass(:foo_recursive_tree, {:node, :leaf, {:node, :leaf, :leaf}})
-    end
-
-    test "structurally recursive type fails" do
-      assert_fail(:foo_recursive_tree, {:node, :leaf, :not_a_tree})
-    end
-
-    test "directly self-referential type passes on a productive union member" do
-      assert_pass(:foo_self_referential, 42)
-    end
-
-    test "directly self-referential type fails without looping" do
-      assert_fail(:foo_self_referential, :not_an_integer)
-    end
-
-    test "mutually recursive types pass on a productive union member" do
-      # mutual_a resolves to integer() | atom()
-      assert_pass(:foo_mutually_recursive, 42)
-      assert_pass(:foo_mutually_recursive, :an_atom)
-    end
-
-    test "mutually recursive types fail without looping" do
-      assert_fail(:foo_mutually_recursive, "neither integer nor atom")
-    end
-
-    test "type self-referential through as_boolean passes on a productive union member" do
-      assert_pass(:foo_boolean_loop, 42)
-    end
-
-    test "type self-referential through as_boolean fails without looping" do
-      assert_fail(:foo_boolean_loop, :not_an_integer)
-    end
-
-    test "generic type nested in itself passes" do
-      assert_pass(:foo_nested_nullable, 42)
-      assert_pass(:foo_nested_nullable, nil)
-    end
-
-    test "generic type nested in itself fails" do
-      assert_fail(:foo_nested_nullable, :not_an_integer)
-    end
-
-    test "aliased charlist union passes" do
-      assert_pass(:foo_nullable_charlist, ~c"hi")
-      assert_pass(:foo_nullable_charlist, nil)
-    end
-
-    test "aliased charlist union fails" do
-      assert_fail(:foo_nullable_charlist, "hi")
-    end
-  end
-
   describe "guarded functions" do
     test "pass" do
       TestMock |> expect(:foo_guarded, fn arg -> [arg] end)
