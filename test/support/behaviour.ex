@@ -141,6 +141,17 @@ defmodule Hammox.Test.Behaviour do
   @type mutual_b :: mutual_a | atom()
   @callback foo_mutually_recursive() :: mutual_a
 
+  @type boolean_loop :: as_boolean(boolean_loop) | integer()
+  @callback foo_boolean_loop() :: boolean_loop
+
+  @type nullable(inner) :: inner | nil
+  @type nullable_integer :: nullable(integer())
+  @type nested_nullable :: nullable(nullable_integer)
+  @callback foo_nested_nullable() :: nested_nullable
+
+  @type nullable_charlist :: charlist() | nil
+  @callback foo_nullable_charlist() :: nullable_charlist
+
   @typep private_type :: :private_value
   @type type_including_private_type :: private_type()
   @callback foo_private_type() :: type_including_private_type()

@@ -1367,6 +1367,32 @@ defmodule HammoxTest do
     test "mutually recursive types fail without looping" do
       assert_fail(:foo_mutually_recursive, "neither integer nor atom")
     end
+
+    test "type self-referential through as_boolean passes on a productive union member" do
+      assert_pass(:foo_boolean_loop, 42)
+    end
+
+    test "type self-referential through as_boolean fails without looping" do
+      assert_fail(:foo_boolean_loop, :not_an_integer)
+    end
+
+    test "generic type nested in itself passes" do
+      assert_pass(:foo_nested_nullable, 42)
+      assert_pass(:foo_nested_nullable, nil)
+    end
+
+    test "generic type nested in itself fails" do
+      assert_fail(:foo_nested_nullable, :not_an_integer)
+    end
+
+    test "aliased charlist union passes" do
+      assert_pass(:foo_nullable_charlist, ~c"hi")
+      assert_pass(:foo_nullable_charlist, nil)
+    end
+
+    test "aliased charlist union fails" do
+      assert_fail(:foo_nullable_charlist, "hi")
+    end
   end
 
   describe "guarded functions" do

@@ -602,7 +602,7 @@ defmodule Hammox.TypeEngine do
        )
        when is_atom(module_name) and is_atom(type_name) and is_list(args) do
     with {:ok, body} <- expand_remote_type(remote_type) do
-      visited = MapSet.new([{module_name, type_name, length(args)}])
+      visited = MapSet.new([{module_name, type_name, args}])
       {:ok, break_cycles(body, visited)}
     end
   end
@@ -637,12 +637,16 @@ defmodule Hammox.TypeEngine do
   # part of the value. This covers direct self-reference (`@type t :: t | ...`)
   # as well as mutual recursion (`a :: b | ...`, `b :: a | ...`). We follow
   # transparent references eagerly, tracking the types on the current path in
-  # `visited` (keyed by {module, name, arity}, which also bounds the walk), and
-  # replace any reference that closes a cycle with `none()`, so a surrounding
-  # union falls through to its productive members. References sitting inside a
-  # value-consuming constructor (tuple, list, map, ...) are genuine structural
-  # recursion; we leave them as lazy remote types, since matching descends into
-  # a smaller value before reaching them again.
+  # `visited`, and replace any reference that closes a cycle with `none()`, so a
+  # surrounding union falls through to its productive members. The key includes
+  # the type arguments because `nullable(nullable(integer()))` is nesting, not a
+  # cycle.
+  # shortcut: a type whose arguments grow on every step (`g(a) :: a | g([a])`)
+  # never finishes resolving, bound the depth if such types need support.
+  #
+  # References sitting inside a value-consuming constructor (tuple, list, map,
+  # ...) are genuine structural recursion; we leave them as lazy remote types,
+  # since matching descends into a smaller value before reaching them again.
   defp break_cycles({:type, position, :union, members}, visited) do
     {:type, position, :union, Enum.map(members, &break_cycles(&1, visited))}
   end
@@ -655,7 +659,7 @@ defmodule Hammox.TypeEngine do
          {:remote_type, _, [{:atom, _, module_name}, {:atom, _, type_name}, args]} = remote_type,
          visited
        ) do
-    key = {module_name, type_name, length(args)}
+    key = {module_name, type_name, args}
 
     cond do
       MapSet.member?(visited, key) ->
@@ -664,6 +668,11 @@ defmodule Hammox.TypeEngine do
       # Protocol `t()` references are matched specially at runtime (protocol
       # dispatch), so leave them lazy rather than inlining their definition.
       protocol?(module_name) ->
+        remote_type
+
+      # Elixir's built-in types have their own match_type/2 clauses, except that
+      # `as_boolean(t)` is transparent and can be part of a cycle.
+      module_name == :elixir and type_name != :as_boolean ->
         remote_type
 
       true ->
