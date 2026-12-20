@@ -152,6 +152,24 @@ defmodule Hammox.Test.Behaviour do
   @type nullable_charlist :: charlist() | nil
   @callback foo_nullable_charlist() :: nullable_charlist
 
+  @type growing(inner) :: inner | growing([inner])
+  @callback foo_growing() :: growing(integer())
+
+  @type growing_branches(inner) ::
+          inner | growing_branches([inner]) | growing_branches({inner, inner})
+  @callback foo_growing_branches() :: growing_branches(integer())
+
+  @type growing_mutual_a(inner) :: inner | growing_mutual_b([inner])
+  @type growing_mutual_b(inner) :: growing_mutual_a({inner})
+  @callback foo_growing_mutual() :: growing_mutual_a(integer())
+
+  @type growing_nullable(inner) :: inner | growing_nullable(nullable(inner))
+  @callback foo_growing_nullable() :: growing_nullable(integer())
+
+  @type growing_self_argument(inner) ::
+          inner | growing_self_argument([growing_self_argument(inner)])
+  @callback foo_growing_self_argument() :: growing_self_argument(integer())
+
   @typep private_type :: :private_value
   @type type_including_private_type :: private_type()
   @callback foo_private_type() :: type_including_private_type()
